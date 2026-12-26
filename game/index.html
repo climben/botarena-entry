@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BotArena — a replayable duel arena for autonomous bots</title>
+<link rel="stylesheet" href="./src/styles.css">
+</head>
+<body>
+<header class="top">
+  <h1>Bot<span>Arena</span></h1>
+  <div class="rules">
+    Sealed-bid delivery orders · 30 orders, 1 to 5 capacity units, paying at most 8 to 28 points ·
+    each bot starts with 24 capacity units · the lowest valid bid wins · every sequence is played
+    twice with the seats swapped
+  </div>
+</header>
+<nav class="tabs" id="tabs" role="tablist" aria-label="the screens"></nav>
+<main>
+  <h2 id="view-title">the live duel</h2>
+  <div id="view"></div>
+</main>
+<footer class="foot">
+  Every number here comes from the duel engine, in the browser, with no network request.
+  The same seed and the same two bots always produce exactly the same duel log.
+</footer>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
