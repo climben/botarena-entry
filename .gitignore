@@ -1,3 +1,8 @@
+# The output directory the entrypoint writes the entry into.
 out/
+
+# Nothing is installed to run the entry, but a local run may leave a tree behind.
 node_modules/
+
+# Logs of a local run.
 *.log

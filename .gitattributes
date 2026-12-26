@@ -1,4 +1,8 @@
+# Check text out with LF endings on every platform, so a file's bytes on disk do not
+# depend on whose machine checked the tree out.
 * text=auto eol=lf
+
+# The screenshots are images, not text: never let git touch their line endings.
 *.png binary
 *.jpg binary
 *.jpeg binary
