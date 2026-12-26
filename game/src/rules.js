@@ -99,14 +99,18 @@ export function resolveOrder(bids) {
   const best = Math.min(...valid.map((b) => b.bid));
   const tied = valid.filter((b) => b.bid === best);
   if (tied.length > 1) {
-    const winner = tied.reduce((a, b) => (b.seat < a.seat ? b : a));
+    // Equal bids go to the fixed seat priority: the seat it names wins, whichever bot sits
+    // there. The rule never depends on which bot bid first or on the order the bids came in.
+    const winner = tied.find((b) => b.seat === TIE_PRIORITY_SEAT) ?? tied.reduce((a, b) => (b.seat < a.seat ? b : a));
     return {
       winnerSeat: winner.seat,
       reason: `both bids are ${best}, so the seat priority decides: seat ${winner.seat} wins`,
     };
   }
+  // The lowest valid bid wins, so the winner is the seat that made it.
+  const winner = valid.find((b) => b.bid === best);
   return {
-    winnerSeat: valid[0].seat,
+    winnerSeat: winner.seat,
     reason: `the lowest valid bid, ${best}, wins`,
   };
 }

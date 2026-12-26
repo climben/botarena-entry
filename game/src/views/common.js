@@ -1,7 +1,11 @@
-// The pieces every screen shares: how a duel is walked, how the seats and the bids are shown, and
-// how the order book is drawn.
+// The pieces every screen shares: how a duel is walked, how the two bots are shown, and how the
+// order book is drawn.
+//
+// The points and the capacity belong to the bot, not to the seat it happens to sit in: the seats
+// are swapped between the two playings, the bots are not. So a bot keeps its points over the two
+// playings, and the capacity it has left is the capacity of the playing the duel stands in.
 import { el, clear } from '../dom.js';
-import { CAPACITY_START, COST_PER_UNIT, PLAYINGS, TIE_PRIORITY_SEAT } from '../rules.js';
+import { CAPACITY_START, COST_PER_UNIT, ORDER_COUNT, PLAYINGS, TIE_PRIORITY_SEAT } from '../rules.js';
 
 /**
  * The moves of a duel as one flat list, in the order they were played: the 30 orders of the first
@@ -14,47 +18,69 @@ export function flatMoves(log) {
 }
 
 /**
- * The seats' state before the move at `index`: the start of the duel for the first move, and the
- * state the previous move left behind for the rest.
- * @param {import('../engine.js').DuelLog} log the duel's log
- * @param {number} index the move's index in the flat list
- * @returns {Array<{capacityLeft: number, score: number, ordersWon: number}>} the two seats' state
+ * The bot that won an order, as 'A' or 'B', or null when nobody won it.
+ *
+ * An imported log may come from an older export that does not name the winning bot, so the seat
+ * that won is read back through the seat A of the playing.
+ * @param {import('../engine.js').Move} move the move
+ * @returns {'A'|'B'|null} the bot that won
  */
-export function stateBefore(log, index) {
-  if (index <= 0) {
-    return [
-      { capacityLeft: CAPACITY_START, score: 0, ordersWon: 0 },
-      { capacityLeft: CAPACITY_START, score: 0, ordersWon: 0 },
-    ];
-  }
-  const moves = flatMoves(log);
-  const previous = moves[index - 1];
-  const won = [0, 0];
-  for (let i = 0; i < index; i++) {
-    if (moves[i].winnerSeat !== null) won[moves[i].winnerSeat] += 1;
-  }
-  return [
-    { capacityLeft: previous.after[0].capacityLeft, score: previous.after[0].score, ordersWon: won[0] },
-    { capacityLeft: previous.after[1].capacityLeft, score: previous.after[1].score, ordersWon: won[1] },
-  ];
+export function winnerSideOf(move) {
+  if (move.winnerSide !== undefined && move.winnerSide !== null) return move.winnerSide;
+  if (move.winnerSeat === null || move.winnerSeat === undefined) return null;
+  return move.winnerSeat === move.seatA ? 'A' : 'B';
 }
 
 /**
- * The seat cards of a duel: the bot, its score, its capacity left and the orders it has won.
+ * The two bots' own state after the moves played before `index`.
+ *
+ * The points and the orders won are the bot's, over both playings. The capacity is the bot's for
+ * the playing the duel stands in: each playing starts both bots fresh at the full 24 units, so
+ * the capacity left falls back to the full amount when the second playing begins.
  * @param {import('../engine.js').DuelLog} log the duel's log
- * @param {number} index the move index the cards are shown at
- * @returns {Array<HTMLElement>} the two cards, A first
+ * @param {number} index how many moves have been played
+ * @returns {{A: {score: number, ordersWon: number, capacityLeft: number, spent: number}, B: {score: number, ordersWon: number, capacityLeft: number, spent: number}}} the two bots' state
+ */
+export function botStates(log, index) {
+  const moves = flatMoves(log);
+  const played = moves.slice(0, Math.max(0, index));
+  // The playing the duel stands in: the second one once the 30 orders of the first are played.
+  const currentPlaying = index >= ORDER_COUNT ? 1 : 0;
+  const states = {
+    A: { score: 0, ordersWon: 0, capacityLeft: CAPACITY_START, spent: 0 },
+    B: { score: 0, ordersWon: 0, capacityLeft: CAPACITY_START, spent: 0 },
+  };
+  for (const move of played) {
+    const side = winnerSideOf(move);
+    if (side === null) continue;
+    const state = states[side];
+    state.score += move.points;
+    state.ordersWon += 1;
+    if (move.playing === currentPlaying) state.spent += move.order.size;
+  }
+  for (const side of ['A', 'B']) {
+    states[side].capacityLeft = CAPACITY_START - states[side].spent;
+  }
+  return states;
+}
+
+/**
+ * The cards of the two bots: the bot, the points it has earned, the capacity it has left in the
+ * playing the duel stands in and the orders it has won.
+ * @param {import('../engine.js').DuelLog} log the duel's log
+ * @param {number} index how many moves have been played
+ * @returns {Array<HTMLElement>} the two cards, bot A first
  */
 export function seatCards(log, index) {
   const moves = flatMoves(log);
-  const state = stateBefore(log, index);
+  const states = botStates(log, index);
   const move = index < moves.length ? moves[index] : moves[moves.length - 1];
   const seatA = move ? move.seatA : 0;
   const names = { A: log.versionA, B: log.versionB };
   return [0, 1].map((seat) => {
     const side = seat === seatA ? 'A' : 'B';
-    const st = state[seat];
-    const spent = CAPACITY_START - st.capacityLeft;
+    const st = states[side];
+    const spent = st.spent;
     const meter = el('div', { class: 'meter' });
     for (let i = 0; i < CAPACITY_START; i++) {
       meter.appendChild(el('span', { class: i < spent ? 'on' : '', title: i < spent ? 'capacity spent' : 'capacity left' }));
@@ -64,8 +90,8 @@ export function seatCards(log, index) {
       { class: `panel seat ${side.toLowerCase()}` },
       el('div', { class: 'who' }, `${side} · `, el('span', { class: side === 'A' ? 'win-a' : 'win-b' }, names[side])),
       el('div', { class: 'big' }, String(st.score)),
-      el('div', { class: 'stat' }, 'points so far'),
-      el('div', { class: 'stat' }, `seat ${seat} · capacity ${st.capacityLeft}/${CAPACITY_START} left (${spent} spent) · ${st.ordersWon} orders won`),
+      el('div', { class: 'stat' }, 'points the bot has earned, over both playings'),
+      el('div', { class: 'stat' }, `sitting in seat ${seat} · capacity ${st.capacityLeft}/${CAPACITY_START} left in this playing (${spent} spent) · ${st.ordersWon} orders won`),
       meter,
     );
   });
@@ -74,7 +100,7 @@ export function seatCards(log, index) {
 /**
  * The order book as two strips, one per playing, each showing the 30 orders.
  * @param {import('../engine.js').DuelLog} log the duel's log
- * @param {number} index the move index
+ * @param {number} index how many moves have been played
  * @returns {HTMLElement} the strips
  */
 export function orderStrips(log, index) {
@@ -96,7 +122,7 @@ export function orderStrips(log, index) {
           `${order.index + 1}:${order.size}u/${order.ceiling}`),
       );
     }
-    wrap.appendChild(el('div', {}, el('div', { class: 'note' }, `playing ${playing + 1} · ${playing === 0 ? 'A in seat 0' : 'A in seat 1'}`), strip));
+    wrap.appendChild(el('div', {}, el('div', { class: 'note' }, `playing ${playing + 1} · ${playing === 0 ? 'the bot A sits in seat 0' : 'the seats are swapped: the bot A sits in seat 1'}`), strip));
   }
   return wrap;
 }
@@ -112,7 +138,7 @@ export function bidTable(move, log) {
   table.appendChild(
     el('thead', {}, el('tr', {},
       el('th', { text: 'bot' }),
-      el('th', { text: 'seat' }),
+      el('th', { text: 'seat it bid from' }),
       el('th', { text: 'bid' }),
       el('th', { text: 'valid' }),
       el('th', { text: 'why' }),
@@ -136,13 +162,17 @@ export function bidTable(move, log) {
         ),
       );
     }
+    const side = winnerSideOf(move);
+    const names = { A: log.versionA, B: log.versionB };
     body.appendChild(
       el('tr', {},
-        el('td', { class: 'name', text: 'outcome' }),
+        el('td', { class: 'name' }, side === null ? 'nobody won' : `${side} won`),
         el('td', { text: move.winnerSeat === null ? '—' : String(move.winnerSeat) }),
         el('td', { text: move.points === 0 ? '0' : `+${move.points}` }),
         el('td', { text: '' }),
-        el('td', { class: 'why', text: move.reason }),
+        el('td', { class: 'why', text: side === null
+          ? `${move.reason}`
+          : `${names[side]} takes it: ${move.reason}. Its points for the duel go up by ${move.points}.` }),
       ),
     );
   }
@@ -161,7 +191,8 @@ export function logLine(move, isNow, log) {
   const bidA = move.bids.find((b) => b.side === 'A');
   const bidB = move.bids.find((b) => b.side === 'B');
   const label = (bid) => (bid.bid === null ? 'pass' : String(bid.bid));
-  const winner = move.winnerSeat === null ? 'nobody' : `seat ${move.winnerSeat}`;
+  const side = winnerSideOf(move);
+  const winner = side === null ? 'nobody won' : `${side} won`;
   return el('div', { class: `row-line${isNow ? ' now' : ''}` },
     el('div', { class: 'head' },
       `p${move.playing + 1} #${move.orderIndex + 1} `,
@@ -169,7 +200,7 @@ export function logLine(move, isNow, log) {
       ' vs ',
       el('span', { class: 'win-b' }, `B ${label(bidB)}`),
       ' → ',
-      el('span', { class: move.winnerSeat === null ? 'why' : 'win' }, `${winner}${move.points ? ` +${move.points}` : ''}`),
+      el('span', { class: side === null ? 'why' : 'win' }, `${winner}${move.points ? ` +${move.points}` : ''}`),
     ),
     el('div', { class: 'why' }, `${move.order.size}u ceiling ${move.order.ceiling} · ${move.reason}`),
   );
@@ -181,7 +212,7 @@ export function logLine(move, isNow, log) {
  */
 export function rulesNote() {
   return el('p', { class: 'note' },
-    `30 orders · 1 to 5 capacity units each, paying at most 8 to 28 points · each bot starts with ${CAPACITY_START} capacity units · a bid must beat the cost of ${COST_PER_UNIT} points a unit, stay under the ceiling and fit the capacity left · the lowest valid bid wins, ties go to seat ${TIE_PRIORITY_SEAT} · every sequence is played twice with the seats swapped.`,
+    `30 orders · 1 to 5 capacity units each, paying at most 8 to 28 points · each bot starts each playing with ${CAPACITY_START} capacity units, and keeps the points it has earned across the two playings · a bid must beat the cost of ${COST_PER_UNIT} points a unit, stay under the ceiling and fit the capacity the bot has left · the lowest valid bid wins the order, equal bids go to the fixed seat priority of seat ${TIE_PRIORITY_SEAT} · every sequence is played twice with the seats swapped.`,
   );
 }
 

@@ -16,11 +16,13 @@ import {
 } from './rules.js';
 
 /**
- * The state one seat is in while a duel is played.
- * @typedef {Object} SeatState
- * @property {number} capacityLeft the capacity units the seat has left
- * @property {number} score the points the seat has earned
- * @property {number} ordersWon the orders the seat has won
+ * One bot's own state while a duel is played: the capacity it has left and the points it has
+ * earned. It is tracked per bot, not per seat: the seats are swapped between the two playings,
+ * the bot is not.
+ * @typedef {Object} BotState
+ * @property {number} capacityLeft the capacity units the bot has left
+ * @property {number} score the points the bot has earned, over both playings
+ * @property {number} ordersWon the orders the bot has won
  */
 
 /**
@@ -32,9 +34,10 @@ import {
  * @property {{index: number, size: number, ceiling: number, cost: number}} order the order
  * @property {Array<{seat: number, side: 'A'|'B', versionId: string, bid: number|null, valid: boolean, reason: string, capacityBefore: number}>} bids the two sealed bids and their checks
  * @property {number|null} winnerSeat the seat that won the order, null when nobody did
+ * @property {'A'|'B'|null} winnerSide the bot that won the order, null when nobody did
  * @property {string} reason why the order went the way it did
  * @property {number} points the points the winner earned, 0 when nobody won
- * @property {Array<{capacityLeft: number, score: number}>} after the seats' state after the order
+ * @property {Array<{seat: number, capacityLeft: number, score: number, ordersWon: number}>} after the state of each seat after the order
  */
 
 /**
@@ -58,7 +61,7 @@ import {
  * @param {object} order the order on offer
  * @param {number} orderIndex the order's number
  * @param {number} orderCount how many orders the duel has
- * @param {SeatState} state the seat's own state
+ * @param {BotState} state the bot's own state
  * @returns {import('./bots.js').BotView} the visible state
  */
 function viewOf(order, orderIndex, orderCount, state) {
@@ -95,10 +98,28 @@ function askBot(strategy, view, random) {
 }
 
 /**
- * A duel in progress. It holds the order book, both seats' state, the moves played so far, and
+ * The points each bot earned over a set of moves.
+ *
+ * The points go to the bot that won the order, not to the seat it happened to sit in: the seats
+ * are swapped between the two playings, the bots are not.
+ * @param {Move[]} moves the moves
+ * @returns {{scoreA: number, scoreB: number}} the two totals
+ */
+function totalsOf(moves) {
+  let scoreA = 0;
+  let scoreB = 0;
+  for (const move of moves) {
+    if (move.winnerSide === 'A') scoreA += move.points;
+    else if (move.winnerSide === 'B') scoreB += move.points;
+  }
+  return { scoreA, scoreB };
+}
+
+/**
+ * A duel in progress. It holds the order book, both bots' state, the moves played so far, and
  * a cursor that says which order comes next.
  * @param {{seed: number, versionA: object, versionB: object}} setup the duel to play
- * @returns {{seed: number, versionA: object, versionB: object, orders: Array<object>, state: SeatState[], playing: number, cursor: number, moves: Move[], done: boolean, step: () => Move|null, result: () => object}} the duel
+ * @returns {{seed: number, versionA: object, versionB: object, orders: Array<object>, state: BotState[], playing: number, cursor: number, moves: Move[], done: boolean, step: () => Move|null, result: () => object}} the duel
  */
 export function createDuel({ seed, versionA, versionB }) {
   const orders = generateOrders(seed);
@@ -107,6 +128,7 @@ export function createDuel({ seed, versionA, versionB }) {
     { side: 'A', version: versionA },
     { side: 'B', version: versionB },
   ];
+  // The state is the bots' own: side A is index 0, side B is index 1, whatever seat they hold.
   const state = [
     { capacityLeft: CAPACITY_START, score: 0, ordersWon: 0 },
     { capacityLeft: CAPACITY_START, score: 0, ordersWon: 0 },
@@ -128,7 +150,8 @@ export function createDuel({ seed, versionA, versionB }) {
     if (cursor >= orderCount) {
       playing += 1;
       cursor = 0;
-      // Each playing starts both seats fresh at the full 24 capacity units.
+      // Each playing starts both bots fresh at the full 24 capacity units. Their points and
+      // their order counts carry over: the duel is scored over the two playings together.
       state[0].capacityLeft = CAPACITY_START;
       state[1].capacityLeft = CAPACITY_START;
       if (playing >= PLAYINGS) return null;
@@ -138,11 +161,13 @@ export function createDuel({ seed, versionA, versionB }) {
     const bids = [];
     for (const { side, version } of sides) {
       const seat = seats[side];
-      const seatState = state[seat];
-      // Each side keeps its own noise stream, drawn from the seed alone, so the same seed
-      // replays identically whether the side sits in seat 0 or seat 1.
+      const sideIndex = side === 'A' ? 0 : 1;
+      const botState = state[sideIndex];
+      // The noise belongs to the bot, not to the seat: it is drawn from the duel's seed, the
+      // bot's own identity and the order's number, so the same bot draws the same numbers
+      // however the seats are swapped and however often the duel is replayed.
       const random = mulberry32(deriveSeed(seed, `bot:${side}:${version.id}:${cursor}`));
-      const view = viewOf(order, cursor, orderCount, seatState);
+      const view = viewOf(order, cursor, orderCount, botState);
       const result = askBot(version.strategy, view, random);
       bids.push({
         seat,
@@ -151,18 +176,21 @@ export function createDuel({ seed, versionA, versionB }) {
         bid: result.bid,
         valid: result.valid,
         reason: result.reason,
-        capacityBefore: seatState.capacityLeft,
+        capacityBefore: botState.capacityLeft,
       });
     }
     const decision = resolveOrder(bids);
     let points = 0;
+    let winnerSide = null;
     if (decision.winnerSeat !== null) {
       const winner = bids.find((b) => b.seat === decision.winnerSeat);
-      const winnerState = state[decision.winnerSeat];
+      const winnerIndex = winner.side === 'A' ? 0 : 1;
+      const winnerState = state[winnerIndex];
       winnerState.capacityLeft -= order.size;
       winnerState.ordersWon += 1;
       points = winner.bid - order.cost;
       winnerState.score += points;
+      winnerSide = winner.side;
     }
     const move = {
       playing,
@@ -171,12 +199,19 @@ export function createDuel({ seed, versionA, versionB }) {
       order: { index: order.index, size: order.size, ceiling: order.ceiling, cost: order.cost },
       bids,
       winnerSeat: decision.winnerSeat,
+      winnerSide,
       reason: decision.reason,
       points,
-      after: [
-        { capacityLeft: state[0].capacityLeft, score: state[0].score },
-        { capacityLeft: state[1].capacityLeft, score: state[1].score },
-      ],
+      // The state of each seat, which is the state of the bot sitting in it.
+      after: [0, 1].map((seat) => {
+        const botState = state[seat === seats.A ? 0 : 1];
+        return {
+          seat,
+          capacityLeft: botState.capacityLeft,
+          score: botState.score,
+          ordersWon: botState.ordersWon,
+        };
+      }),
     };
     moves.push(move);
     cursor += 1;
@@ -188,10 +223,7 @@ export function createDuel({ seed, versionA, versionB }) {
    * @returns {{scoreA: number, scoreB: number, winner: 'A'|'B'|'draw', margin: number, moves: Move[]}} the result
    */
   function result() {
-    const scoreA = moves
-      .filter((m) => m.playing === 0 || m.playing === 1)
-      .reduce((n, m) => n + (m.seatA === 0 ? m.points : 0), 0);
-    const scoreB = moves.reduce((n, m) => n + (m.seatA === 1 ? m.points : 0), 0);
+    const { scoreA, scoreB } = totalsOf(moves);
     const winner = scoreA > scoreB ? 'A' : scoreB > scoreA ? 'B' : 'draw';
     return { scoreA, scoreB, winner, margin: Math.abs(scoreA - scoreB), moves };
   }
@@ -230,20 +262,20 @@ export function playDuel({ seed, versionA, versionB }) {
   while (duel.step() !== null) {
     // The duel plays itself out; every move is written down as it happens.
   }
-  const scoreA = duel.moves.reduce((n, m) => n + (m.seatA === 0 ? m.points : 0), 0);
-  const scoreB = duel.moves.reduce((n, m) => n + (m.seatA === 1 ? m.points : 0), 0);
+  const { scoreA, scoreB } = totalsOf(duel.moves);
   const winner = scoreA > scoreB ? 'A' : scoreB > scoreA ? 'B' : 'draw';
   const playings = [0, 1].map((index) => {
     const own = duel.moves.filter((m) => m.playing === index);
     const seatA = index === 0 ? 0 : 1;
+    const totals = totalsOf(own);
     return {
       index,
       seatA,
       moves: own,
-      scoreA: own.reduce((n, m) => n + (m.seatA === 0 ? m.points : 0), 0),
-      scoreB: own.reduce((n, m) => n + (m.seatA === 1 ? m.points : 0), 0),
-      capacityLeftA: CAPACITY_START - own.filter((m) => m.winnerSeat === seatA).reduce((n, m) => n + m.order.size, 0),
-      capacityLeftB: CAPACITY_START - own.filter((m) => m.winnerSeat === 1 - seatA).reduce((n, m) => n + m.order.size, 0),
+      scoreA: totals.scoreA,
+      scoreB: totals.scoreB,
+      capacityLeftA: CAPACITY_START - own.filter((m) => m.winnerSide === 'A').reduce((n, m) => n + m.order.size, 0),
+      capacityLeftB: CAPACITY_START - own.filter((m) => m.winnerSide === 'B').reduce((n, m) => n + m.order.size, 0),
     };
   });
   const log = {
@@ -286,6 +318,7 @@ export function hashLog(log) {
         order: m.order,
         bids: m.bids.map((b) => ({ seat: b.seat, side: b.side, bid: b.bid, valid: b.valid })),
         winnerSeat: m.winnerSeat,
+        winnerSide: m.winnerSide,
         points: m.points,
         after: m.after,
       })),
@@ -314,16 +347,16 @@ export function duelView(duel) {
   const playings = [0, 1].map((index) => {
     const own = duel.moves.filter((m) => m.playing === index);
     const seatA = index % 2 === 0 ? 0 : 1;
+    const totals = totalsOf(own);
     return {
       index,
       seatA,
       moves: own,
-      scoreA: own.reduce((n, m) => n + (m.seatA === 0 ? m.points : 0), 0),
-      scoreB: own.reduce((n, m) => n + (m.seatA === 1 ? m.points : 0), 0),
+      scoreA: totals.scoreA,
+      scoreB: totals.scoreB,
     };
   });
-  const scoreA = playings.reduce((n, p) => n + p.scoreA, 0);
-  const scoreB = playings.reduce((n, p) => n + p.scoreB, 0);
+  const { scoreA, scoreB } = totalsOf(duel.moves);
   const view = {
     seed: duel.seed,
     versionA: duel.versionA.id,
